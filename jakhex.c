@@ -28,6 +28,8 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS “AS IS” 
 #include <errno.h>
 
 #include <curses.h>
+#include <inttypes.h>
+#include <capstone/capstone.h>
 
 static float i32tofloat32(unsigned i)
 {
@@ -128,6 +130,8 @@ static char* read_string(const char* prompt);
 static char read_key(const char* prompt, const char* allowed);
 static char* read_filename(void);
 static void myhelp(void);
+static void show_disassembly(void);
+static void show_disassembly_for_arch(cs_arch arch, cs_mode mode);
 
 // input functions
 static void punch(int c);
@@ -184,6 +188,7 @@ static const char* HELP[] = {
 "m           mark\n",
 "M           list marks\n",
 "G, ', `     goto mark\n",
+"D           disassemble from cursor\n",
 //"^H, DEL     delete/cut region\n",
 "x           delete/cut region\n",
 "W           write region\n",
@@ -909,6 +914,157 @@ void myhelp(void)
     redraw();
 }
 
+static void show_disassembly_for_arch(cs_arch arch, cs_mode mode)
+{
+    if (memsize == 0) return;
+
+    csh handle;
+    if (cs_open(arch, mode, &handle) != CS_ERR_OK) {
+        mvhline(LINES - 1, 0, ' ', COLS);
+        mvprintw(LINES - 1, 0, "ERROR: Failed to initialize disassembly engine.");
+        getch();
+        update_status();
+        return;
+    }
+    cs_insn *insn = cs_malloc(handle);
+    if (!insn) {
+        cs_close(&handle);
+        mvhline(LINES - 1, 0, ' ', COLS);
+        mvprintw(LINES - 1, 0, "ERROR: Failed to allocate memory for disassembly.");
+        getch();
+        update_status();
+        return;
+    }
+
+    size_t disasm_offset = memoffset;
+
+    for (;;) {
+        clear();
+        mvprintw(0, 0, "Disassembly from 0x%zx (Press 'q' to close, arrows or j/k to scroll)", disasm_offset);
+        attron(A_STANDOUT);
+        mvhline(1, 0, ' ', COLS);
+        mvprintw(1, 0, "Address");
+        mvprintw(1, 18, "Bytes");
+        mvprintw(1, 40, "Instruction");
+        attroff(A_STANDOUT);
+
+        const uint8_t *code = &mem[disasm_offset];
+        size_t size = memsize - disasm_offset;
+        uint64_t addr = disasm_offset;
+
+        int line;
+        for (line = 2; line < LINES - 1; ++line) {
+            if (size == 0) {
+                break;
+            }
+            if (cs_disasm_iter(handle, &code, &size, &addr, insn)) {
+                mvprintw(line, 0, "0x%08" PRIx64 ":", insn->address);
+                int col = 18;
+                for (size_t i = 0; i < insn->size; ++i) {
+                    if (col < 38) {
+                        mvprintw(line, col, "%02x ", insn->bytes[i]);
+                        col += 3;
+                    }
+                }
+                mvprintw(line, 40, "%s %s", insn->mnemonic, insn->op_str);
+            } else {
+                mvprintw(line, 0, "0x%08" PRIx64 ": --", addr);
+                break;
+            }
+        }
+        if (line < LINES - 1) {
+             mvprintw(line, 0, "--- End of disassembly ---");
+        }
+
+
+        int c = getch();
+        if (c == 'q' || c == 27) {
+            break;
+        }
+
+        switch (c) {
+            case KEY_DOWN:
+            case 'j':
+            {
+                const uint8_t *p = &mem[disasm_offset];
+                size_t sz = memsize - disasm_offset;
+                uint64_t address = disasm_offset;
+                if (cs_disasm_iter(handle, &p, &sz, &address, insn)) {
+                    if (disasm_offset + insn->size < memsize) {
+                        disasm_offset += insn->size;
+                    }
+                }
+                break;
+            }
+            case KEY_UP:
+            case 'k':
+            {
+                if (disasm_offset > 0) {
+                    size_t prev_offset = 0;
+                    size_t current_offset = 0;
+                    
+                    while(current_offset < disasm_offset) {
+                        prev_offset = current_offset;
+                        const uint8_t* p = &mem[current_offset];
+                        size_t s = memsize - current_offset;
+                        uint64_t a = current_offset;
+                        if (cs_disasm_iter(handle, &p, &s, &a, insn)) {
+                            if (insn->size == 0) {
+                                current_offset++;
+                                continue;
+                            }
+                            current_offset += insn->size;
+                        } else {
+                            current_offset++;
+                        }
+                    }
+                    disasm_offset = prev_offset;
+                }
+                break;
+            }
+        }
+    }
+
+    cs_free(insn, 1);
+    cs_close(&handle);
+    redraw();
+}
+
+static void show_disassembly(void)
+{
+    char choice = read_key("Choose architecture: 1) x86_64 2) ia32 3) arm64 4) arm: ", "1234");
+    if (choice == 0) {
+        update_status();
+        return;
+    }
+
+    cs_arch arch;
+    cs_mode mode;
+
+    switch (choice) {
+        case '1': // x86_64
+            arch = CS_ARCH_X86;
+            mode = CS_MODE_64;
+            break;
+        case '2': // ia32
+            arch = CS_ARCH_X86;
+            mode = CS_MODE_32;
+            break;
+        case '3': // arm64
+            arch = CS_ARCH_ARM64;
+            mode = CS_MODE_ARM;
+            break;
+        case '4': // arm
+            arch = CS_ARCH_ARM;
+            mode = CS_MODE_ARM;
+            break;
+        default:
+            return; // Should not happen
+    }
+
+    show_disassembly_for_arch(arch, mode);
+}
+
 /* print a number as binary */
 void printbin(int l, int c, unsigned long N)
 {
@@ -1060,10 +1216,12 @@ void handle_normal(int c)
         case '?':
                         find_backward(1);
                         break;
-        case 'N':
-                        find_backward(0);
-                        break;
-        case 'm':
+                  case 'N':
+                                  find_backward(0);
+                                  break;
+                  case 'D':
+                                  show_disassembly();
+                                  break;        case 'm':
                         set_marker();
                         break;
         case 'M':
@@ -2022,3 +2180,10 @@ void overwrite_clipboard(void)
     mvhline(LINES - 1, 0, ' ', COLS);
     mvprintw(LINES - 1, 0, "Punched over %zd bytes", clipboardsize);
 }
+
+
+
+
+
+
+

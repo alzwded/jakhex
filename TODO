@@ -1,0 +1,6 @@
+Add some configure or automake thing to enable/disable capstone
+
+Clean up the AI slop, scrolling is a bit weird (you an scroll up past the
+initial point, but if disassembly stops beyond a point, you can't scroll back
+to where you started...)
+and it doesn't have all the nice pgup/pgdown combos.

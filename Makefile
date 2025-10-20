@@ -1,7 +1,7 @@
-VERSION = 1.1.3
+VERSION = 1.2.0
 CC ?= gcc
 CFLAGS ?= -O2 -Wall -std=c99
-LDFLAGS ?= -lcurses
+LDFLAGS ?= -lcurses -lcapstone
 PREFIX ?= /usr/local
 # TODO -lncursesw to handle unicode
 SRCS = jakhex.c memsearch.c
